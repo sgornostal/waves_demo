@@ -1,0 +1,5 @@
+.DS_Store
+cmake-build-*/
+.idea/workspace.xml
+.claude/settings.local.json
+libs/*.tar.gz
