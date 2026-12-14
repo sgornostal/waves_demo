@@ -1,59 +1,63 @@
 # demo_engine — custom 2D particle engine visualizer
 
 C++20 + raylib 6.0 (vendored in `libs/raylib-6.0_macos`, macOS only). Namespace `qnt`.
-Exploratory project: rules evolve; keep this spec in sync with the code.
+Exploratory project: rules evolve; keep this spec in sync with the code. Ideas & physics notes: `notes.md`.
 
 ## Layout
-- `main.cpp` — window, input, rendering, HUD, wave panel.
-- `model/Wave.h|.cpp` — `Wave` interface (A, ω, φ) and `Superposition` (sum of waves, crest finding).
-- `model/Model.h|.cpp` — `Particle : Wave`, `Model` (step, collisions, creation, emission).
+- `main.cpp` — window, input, rendering (two hemispheres), HUD, wave panel, clock panel.
+- `model/Vec3.h` — 3D vector + tangent/transport helpers for the sphere.
+- `model/Wave.h|.cpp` — `Wave` interface (A, ω, φ, k) and `Superposition` (sum, crests, total k).
+- `model/Model.h|.cpp` — `Particle : Wave`, `Model` (motion, collisions, creation, bounce, emission).
 - All tunable constants live at the top of `model/Model.h`.
-- No raylib in `model/` — it can be compiled headless for experiments (see below).
+- No raylib in `model/` — compile headless for experiments:
+  `c++ -std=c++20 -O2 -I. sim.cpp model/Model.cpp model/Wave.cpp`.
 
 ## Build / run
-CLion builds via `cmake-build-debug`. From a shell (CLion's bundled tools):
 ```
 CMAKE=/Applications/CLion.app/Contents/plugins/cmake/bin/cmake/mac/x64/bin/cmake
 $CMAKE --build cmake-build-debug && ./cmake-build-debug/demo_engine
 ```
-Keys: SPACE pause, N single step, R reset, T toggle trails.
-Headless experiment: write a small `main` that steps `qnt::Model` and prints stats; compile with
-`c++ -std=c++20 -O2 -I. sim.cpp model/Model.cpp model/Wave.cpp`.
+Keys: SPACE pause, N step, R reset, T trails. Mouse: drag rotates the globe, click shows a particle's clock.
 
-## Physics rules (v2: space-time + waves)
+## Physics rules (v3: sphere, four-momentum)
 
-Units: time = ticks; length unit L = `SPEED_PX` px; velocity `(dx,dy)` in L/tick, `|v| < C`.
+Units: time = ticks; length unit L = `SPEED_PX` px; velocity in L/tick, `|v| < C`.
 
-1. **Particle**: center `x,y`, velocity `dx,dy`, `type` → radius `r = PT[type]`, mass `m = r²`.
-   It is also a **Wave**: internal quantum harmonic oscillator with level `n`, phase `φ`.
-2. **Space-time** (no external field): flat space, straight lines. `γ = 1/sqrt(1-|v|²/C²)`.
-   Each particle has its own clock: proper time `τ += 1/γ` per tick.
-3. **Oscillator**: `ω0 = sqrt(K_SPRING/m)` (heavier = slower). Lab frequency `ω = ω0/γ`
-   (time dilation). `E_osc = HBAR·ω0·(n+½)`, amplitude `A = sqrt(2E_osc/(m ω0²))`.
-   The particle wobbles `A·sin φ` perpendicular to its motion, so its path draws the wave.
-   The harmonic potential energy (½mω0²ξ²) lives here.
-4. **Energy** `E = γ·m·C² + E_osc`. Total is conserved exactly (HUD shows drift).
-5. **Walls**: specular reflection, no energy change.
-6. **Collision detection (uses dx,dy)**: swept closest approach within one tick ≤ `r1+r2`
-   and approaching. Clusters via union-find.
-7. **Gate** (`x+dx>r || y+dy>r`): energetic if some pair has
-   `|Δdx|·SPEED_PX > r_min || |Δdy|·SPEED_PX > r_min`. Otherwise → bounce.
-8. **Creation = sum of waves**: sum the cluster's waves `Σ A_i sin(ω_i t + φ_i)` over
-   `WINDOW_PERIODS` periods of the slowest one. Crests ≥ `CREST_THRESHOLD·ΣA` become children:
-   - count = number of crests (≤ MAX_CHILDREN); weakest dropped while rest energy > E;
-     zero crests (destructive interference) → bounce ("cancel" counter);
-   - crest time → direction (angle from total-momentum direction);
-   - crest height → relative speed weight;
-   - crest spacing → local frequency ω_c; child's rest frequency `ω_c·γ_child`
-     (child's clock is dilated) → nearest PT type; iterated until stable;
-   - `EXCITE` share of spare energy → oscillator levels, the rest → speed (solved exactly).
-9. **Emission**: at each wobble crest, if the oscillator holds k quanta ≥ rest+ground energy
-   of the lightest type, with prob `EMIT_PROB` it emits one, sideways along the wobble; `n -= k`.
-10. **Bounce**: classical elastic (pairs) / outward reflection (clusters), speeds rescaled
-    so energy is exact; oscillator levels unchanged.
-11. **Not conserved (open)**: momentum, particle count, mass.
+1. **Space** = surface of a sphere, radius `SPHERE_R` px. No walls. Particles move on great circles.
+   Symmetry is rotation → conserved global quantity is angular momentum about the center
+   (HUD shows drift; exact only locally — see notes idea 8).
+2. **Particle**: position `u` (unit vector), velocity `v` (tangent), `type` → `r = PT[type]`, bare mass `m = r²`,
+   oscillator level `n`, clock phase `φ`, proper time `τ`.
+3. **Own time**: the clock is a point on a circle, `φ += ω0/γ` per tick (time dilation); `τ += 1/γ`.
+   `ω0 = OMEGA_PER_MASS · m` (Compton-like: heavier = faster clock).
+4. **Internal energy is mass**: `E_osc = HBAR·ω0·(n+½)`, `μ = m + E_osc/C²`.
+   `E = γμC²`, `p = γμv`, `E² = (μC²)² + (pC)²`.
+5. **Wave**: amplitude counts quanta `A = WAVE_PX·sqrt(n+½)`, frequency `ω0/γ`, phase `φ`,
+   wavevector `k = p/HBAR`. Particle is drawn wobbling `A·sin φ` across its motion.
+6. **Collision detection**: swept closest approach (3D chord) ≤ `r1+r2` and approaching; union-find clusters.
+7. **Gate** (`x+dx>r || y+dy>r`, rotation-invariant on the sphere): `|Δv|·SPEED_PX > r_min`. Otherwise bounce.
+8. **Cluster frame**: center `c` (μ-weighted), total `E`, `P = HBAR·Σk` (moved to the tangent plane at c),
+   invariant mass `M = sqrt(E² − P²C²)/C²`, frame velocity `β = P·C²/E`.
+9. **Creation = sum of waves + four-momentum**:
+   - crests of `Σ A_i sin(ω_i t + φ_i)` over `WINDOW_PERIODS` of the slowest wave, height ≥ `CREST_THRESHOLD·ΣA`;
+   - crest spacing → local frequency → nearest type; must fit `Σ μ_child ≤ M`:
+     `DOWNGRADE_CRESTS=false` drops weakest crests, `true` turns unaffordable crests lighter;
+   - fewer than 2 children → no creation (one body can't take both E and p);
+   - spare energy: `EXCITE` share → oscillator levels;
+   - in the zero-momentum frame: directions from crest time, weights from crest height, centered so Σq = 0,
+     scaled so Σ energy = Mc²; boosted back by β → E and p exact;
+   - re-type by `ω_crest·γ_child` (child's clock is dilated) until stable.
+10. **Bounce**: zero-momentum frame; pairs reflect across the contact normal, clusters reflect outward and
+    re-solve; boosted back. E and p exact; levels unchanged.
+11. **Emission with recoil**: at a wobble crest, if `n ≥ k` quanta pay for the lightest particle, with prob
+    `EMIT_PROB`: two-body decay in the emitter's rest frame (`μ → μ(n−k) + μ_light`), boosted by its velocity.
+12. **Not conserved (open)**: particle count, bare mass; angular momentum only approximately.
 
 ## Observed (headless, 200 particles, 6000 ticks)
-- v1 (harmonic well, random fission): steady ~180 particles, mostly light & fast.
-- v2 without rule 8's γ re-typing or emission: collapses to all-heavy, energy stuck in levels.
-- v2 full: ~90–115 particles, ~30% light / ~60% heavy, avg clock rate dτ/dt ≈ 0.75.
+- v1 (flat box, harmonic well, random fission): steady ~180, mostly light & fast.
+- v2 (flat box, waves, ω0 ∝ 1/sqrt(m)): ~100, 30% light / 60% heavy, emission active.
+- v3 (sphere, four-momentum, ω0 ∝ m): energy exact (~1e-11%), ang. mom. drift ~0.5%.
+  - drop rule: heavy kinematically stable (~55 frozen), middle dies out, light grows to ~250; no emission
+    (light quanta too small to pay for a particle).
+  - downgrade rule: all heavy melt into light within ~1000 ticks (~500 light); heavy never re-forms
+    (light+light invariant mass ≈ 2.3 < 6.25). Matter needs a conserved charge to be stable.

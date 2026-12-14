@@ -84,3 +84,26 @@
 
 8. **Angular momentum conservation**: off-centre hits carry angular momentum that children must
    carry as spin or offset paths.
+
+### Status (v3)
+- Done: 1 (sphere replaces the box; momentum exact locally), 2, 3, 4, 5. Plus "own time" clock per particle.
+- To discuss: 6, 7, 8.
+- Finding: idea 5's accelerator effect barely shows — typical `γ ≈ 1.2`, but turning a light crest into
+  a heavy child needs `γ ≈ 6`. Heavy matter is either frozen (drop rule) or melts (downgrade rule).
+
+9. **Conserved charge** (like baryon number): a per-type number whose sum must be preserved in creation.
+   Without it nothing protects heavy matter from melting into light particles. Could come from spin (7).
+
+10. **Massless emission** (photons): with ω0 ∝ m, light particles' quanta are far too small to pay for
+    a massive particle, so emission is dead. A massless type (always at C, energy = quanta) revives it.
+
+11. **Expanding sphere**: grow `SPHERE_R` over time → momenta redshift → the world cools →
+    heavy particles freeze out at some temperature (like early-universe nucleosynthesis).
+
+12. **Gravity from clocks** (GR's view): in weak fields gravity *is* clocks running slower near
+    energy; things fall toward slower clocks. Field from all energy (incl. kinetic and oscillator),
+    clock rate `α = 1 + Φ/C²`, clocks tick `α·ω0/γ`, paths bend toward lower α.
+
+13. **Gravity from computation**: source the slowdown from local computation load (collision checks /
+    events per region) instead of energy. Load grows like density², so it would differ from GR —
+    could run both and compare.

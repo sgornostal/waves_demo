@@ -13,7 +13,7 @@
 namespace qnt {
     namespace {
         constexpr double PI = std::numbers::pi;
-        constexpr double V_LIMIT = (1.0 - 1e-12) * C;
+        constexpr double C2 = C * C;
 
         // Find s in [0, sMax] with f(s) == target, f increasing. False if not bracketed.
         bool solveScale(const std::function<double(double)> &f, const double target, const double sMax, double &s) {
@@ -28,8 +28,13 @@ namespace qnt {
         }
 
         double massOf(const int type) { return static_cast<double>(PT[type]) * PT[type]; }
+        double oscEnergy(const int type, const int n) { return HBAR * omega0Of(type) * (n + 0.5); }
+        double muOf(const int type, const int n) { return massOf(type) + oscEnergy(type, n) / C2; }
 
-        // type whose rest-frame frequency is closest to omega
+        // energy of a body with rest mass mu and momentum q:  E^2 = (mu C^2)^2 + (q C)^2
+        double energyOf(const double mu, const Vec3 &q) { return std::sqrt(mu * mu * C2 * C2 + q.len2() * C2); }
+
+        // type whose rest-frame clock rate is closest to omega
         int typeForFrequency(const double omega) {
             int best = 0;
             for (int t = 1; t < PT_COUNT; t++)
@@ -37,7 +42,77 @@ namespace qnt {
             return best;
         }
 
-        double oscEnergy(const int type, const int n) { return HBAR * omega0Of(type) * (n + 0.5); }
+        // Four-momentum (E, p) and the Lorentz boost by velocity beta (L/tick, |beta| < C).
+        struct FourMom {
+            double E;
+            Vec3 p;
+        };
+
+        FourMom boost(const FourMom &a, const Vec3 &beta) {
+            const double b = beta.len();
+            if (b < 1e-15) return a;
+            const double g = gammaOf(b);
+            const Vec3 bh = beta / b;
+            const double par = a.p.dot(bh);
+            return {g * (a.E + beta.dot(a.p)), a.p + bh * ((g - 1) * par + g * a.E * b / C2)};
+        }
+
+        // Zero-momentum-frame momenta q_j = s * (a_j - mean a) with sum of energies == Mc2.
+        bool solveCM(const std::vector<double> &mu, std::vector<Vec3> a, const double Mc2, std::vector<Vec3> &q) {
+            const size_t n = a.size();
+            Vec3 mean;
+            for (const auto &x: a) mean += x;
+            mean = mean / static_cast<double>(n);
+            double maxA = 0, rest = 0;
+            for (size_t j = 0; j < n; j++) {
+                a[j] -= mean;
+                maxA = std::max(maxA, a[j].len());
+                rest += mu[j] * C2;
+            }
+            if (rest > Mc2) return false;
+            q.assign(n, Vec3{});
+            if (maxA < 1e-12) return Mc2 - rest < 1e-9 * Mc2;
+            auto f = [&](const double s) {
+                double e = 0;
+                for (size_t j = 0; j < n; j++) e += energyOf(mu[j], a[j] * s);
+                return e;
+            };
+            double sMax = 1;
+            for (int i = 0; i < 200 && f(sMax) < Mc2; i++) sMax *= 2;
+            double s;
+            if (!solveScale(f, Mc2, sMax, s)) return false;
+            for (size_t j = 0; j < n; j++) q[j] = a[j] * s;
+            return true;
+        }
+
+        // The cluster seen as one system: where, how much energy, momentum, invariant mass.
+        struct Frame {
+            Vec3 c; // unit point: mu-weighted center
+            double E = 0;
+            Vec3 P; // in tangent plane at c
+            double Mc2 = 0; // invariant mass * C^2
+            Vec3 beta; // velocity of the zero-momentum frame
+        };
+
+        Frame frameOf(const std::vector<Particle> &in) {
+            Frame f;
+            Vec3 c;
+            for (const auto &p: in) c += p.u * p.mu();
+            f.c = c.normalized();
+            for (const auto &p: in) {
+                f.E += p.energy();
+                f.P += transport(f.c, p.momentum());
+            }
+            f.Mc2 = std::sqrt(std::max(0.0, f.E * f.E - f.P.len2() * C2));
+            f.beta = f.P * (C2 / f.E);
+            return f;
+        }
+
+        Vec3 anyTangent(const Vec3 &u) {
+            Vec3 t = tangent(u, {0, 0, 1});
+            if (t.len() < 1e-6) t = tangent(u, {1, 0, 0});
+            return t.normalized();
+        }
     }
 
     double gammaOf(const double speed) {
@@ -45,31 +120,30 @@ namespace qnt {
         return 1.0 / std::sqrt(1.0 - b * b);
     }
 
-    double omega0Of(const int type) { return std::sqrt(K_SPRING / massOf(type)); }
+    double omega0Of(const int type) { return OMEGA_PER_MASS * massOf(type); }
 
     // ---------------- Particle ----------------
 
-    Particle::Particle(const double x, const double y, const int type, const double dx, const double dy,
-                       const int n, const double phi)
-        : x(x), y(y), dx(dx), dy(dy), type(std::clamp(type, 0, PT_COUNT - 1)), n(std::max(0, n)), phi(phi) {
+    Particle::Particle(const Vec3 &u, const int type, const Vec3 &v, const int n, const double phi)
+        : u(u.normalized()), type(std::clamp(type, 0, PT_COUNT - 1)), n(std::max(0, n)), phi(phi) {
+        this->v = tangent(this->u, v);
         r = PT[this->type];
         m = massOf(this->type);
     }
 
-    double Particle::speed() const { return std::hypot(dx, dy); }
     double Particle::gamma() const { return gammaOf(speed()); }
     double Particle::omega0() const { return omega0Of(type); }
+    double Particle::oscillatorEnergy() const { return oscEnergy(type, n); }
+    double Particle::mu() const { return m + oscillatorEnergy() / C2; }
+    double Particle::energy() const { return gamma() * mu() * C2; }
+    Vec3 Particle::momentum() const { return v * (gamma() * mu()); }
 
     double Particle::amplitude() const {
-        // E_n = 1/2 m omega0^2 A^2  ->  A = sqrt(2 E_n / (m omega0^2)), in L, converted to px
-        return std::sqrt(2 * oscillatorEnergy() / (m * omega0() * omega0())) * SPEED_PX;
+        // quantum amplitude counts quanta, independent of mass, so every type weighs equally in a sum
+        return WAVE_PX * std::sqrt(n + 0.5);
     }
 
     double Particle::frequency() const { return omega0() / gamma(); }
-
-    double Particle::kineticEnergy() const { return gamma() * m * C * C; }
-    double Particle::oscillatorEnergy() const { return oscEnergy(type, n); }
-    double Particle::energy() const { return kineticEnergy() + oscillatorEnergy(); }
 
     bool Particle::tick() {
         const double before = phi;
@@ -80,38 +154,34 @@ namespace qnt {
         return crest;
     }
 
-    void Particle::displacement(double &ox, double &oy) const {
+    Vec3 Particle::wobbleDir() const {
         const double s = speed();
-        double px = 0, py = 1; // at rest: wobble vertically
-        if (s > 1e-9) { px = -dy / s; py = dx / s; }
-        const double xi = amplitude() * std::sin(phi);
-        ox = px * xi;
-        oy = py * xi;
+        return s > 1e-12 ? u.cross(v / s) : anyTangent(u);
     }
 
-    // Swept test: closest approach during the next tick's relative motion.
+    Vec3 Particle::drawPos() const {
+        return (pos() + wobbleDir() * (amplitude() * std::sin(phi))).normalized() * SPHERE_R;
+    }
+
+    // Swept test: closest approach during the next tick's relative motion (chord approximation).
     bool Particle::isCollidingWith(const Particle &o) const {
-        const double px = o.x - x, py = o.y - y;
-        const double wx = (o.dx - dx) * SPEED_PX, wy = (o.dy - dy) * SPEED_PX;
-        const double approach = px * wx + py * wy;
+        const Vec3 d = o.pos() - pos();
+        const Vec3 w = (o.v - v) * SPEED_PX;
+        const double approach = d.dot(w);
         if (approach >= 0) return false; // separating or parallel
-        const double ww = wx * wx + wy * wy;
-        const double t = std::clamp(-approach / ww, 0.0, 1.0);
-        const double cx = px + wx * t, cy = py + wy * t;
+        const double t = std::clamp(-approach / w.len2(), 0.0, 1.0);
         const double rr = r + o.r;
-        return cx * cx + cy * cy <= rr * rr;
+        return (d + w * t).len2() <= rr * rr;
     }
 
-    // Rule: |Δdx|·SPEED_PX > r_min || |Δdy|·SPEED_PX > r_min
+    // Rule (sphere has no global x/y): |Δv|·SPEED_PX > r_min
     bool Particle::isEnergeticWith(const Particle &o) const {
-        const double rmin = std::min(r, o.r);
-        return std::abs(dx - o.dx) * SPEED_PX > rmin || std::abs(dy - o.dy) * SPEED_PX > rmin;
+        return (v - transport(u, o.v)).len() * SPEED_PX > std::min(r, o.r);
     }
 
     // ---------------- Model ----------------
 
-    Model::Model(const int count, const int width, const int height)
-        : width(width), height(height), initialCount(count) {
+    Model::Model(const int count) : initialCount(count) {
     }
 
     double Model::uniform(const double a, const double b) {
@@ -122,19 +192,36 @@ namespace qnt {
         return std::uniform_int_distribution<int>(a, b)(rng);
     }
 
+    Vec3 Model::randomUnit() {
+        std::normal_distribution<double> g;
+        return Vec3{g(rng), g(rng), g(rng)}.normalized();
+    }
+
+    Particle Model::make(const Vec3 &u, const int type, const Vec3 &v, const int n, const double phi) {
+        Particle p(u, type, v, n, phi);
+        p.id = nextId++;
+        return p;
+    }
+
+    const Particle *Model::find(const long id) const {
+        for (const auto &p: particles) if (p.id == id) return &p;
+        return nullptr;
+    }
+
     void Model::init() {
         particles.clear();
         ticks = creations = bounces = destructive = emissions = failed = 0;
         lastWave = {};
         for (int i = 0; i < initialCount; i++) {
-            const int type = randInt(0, PT_COUNT - 1);
-            const double r = PT[type];
-            const double a = uniform(0, 2 * PI);
-            const double v = uniform(0.05, 0.5) * C;
-            particles.emplace_back(uniform(r, width - r), uniform(r, height - r), type,
-                                   v * std::cos(a), v * std::sin(a), randInt(0, 2), uniform(0, 2 * PI));
+            const Vec3 u = randomUnit();
+            const Vec3 dir = tangent(u, randomUnit()).normalized();
+            particles.push_back(make(u, randInt(0, PT_COUNT - 1), dir * (uniform(0.05, 0.5) * C), randInt(0, 2),
+                                     uniform(0, 2 * PI)));
         }
         initialEnergy = totalEnergy();
+        initialL = totalAngularMomentum();
+        scaleL = 0;
+        for (const auto &p: particles) scaleL += p.pos().cross(p.momentum()).len();
     }
 
     double Model::totalEnergy() const {
@@ -143,195 +230,177 @@ namespace qnt {
         return e;
     }
 
-    // Free flight in flat space-time: straight line, specular walls, clock ticks on proper time.
-    bool Model::move(Particle &p) const {
-        p.x += p.dx * SPEED_PX;
-        p.y += p.dy * SPEED_PX;
-        if (p.x < p.r) { p.x = 2 * p.r - p.x; p.dx = std::abs(p.dx); }
-        if (p.x > width - p.r) { p.x = 2 * (width - p.r) - p.x; p.dx = -std::abs(p.dx); }
-        if (p.y < p.r) { p.y = 2 * p.r - p.y; p.dy = std::abs(p.dy); }
-        if (p.y > height - p.r) { p.y = 2 * (height - p.r) - p.y; p.dy = -std::abs(p.dy); }
-        p.x = std::clamp(p.x, p.r, width - p.r);
-        p.y = std::clamp(p.y, p.r, height - p.r);
+    Vec3 Model::totalAngularMomentum() const {
+        Vec3 l;
+        for (const auto &p: particles) l += p.pos().cross(p.momentum());
+        return l;
+    }
+
+    // Free flight on the sphere: along a great circle (geodesic); the clock ticks on proper time.
+    bool Model::move(Particle &p) {
+        const double s = p.speed();
+        if (s > 1e-15) {
+            const double th = s * SPEED_PX / SPHERE_R;
+            const Vec3 t = p.v / s;
+            const Vec3 u2 = p.u * std::cos(th) + t * std::sin(th);
+            const Vec3 t2 = t * std::cos(th) - p.u * std::sin(th);
+            p.u = u2.normalized();
+            p.v = tangent(p.u, t2).normalized() * s;
+        }
         return p.tick();
     }
 
-    // Quantum emission: an oscillator holding enough quanta to pay for the lightest particle
-    // (rest + ground state) may emit one at a crest, sideways along its wobble.
+    // Quantum emission with recoil: two-body decay in the emitter's rest frame, then boosted.
     bool Model::emit(Particle &p, std::vector<Particle> &out) {
         constexpr int lt = 0;
-        const double need = massOf(lt) * C * C + oscEnergy(lt, 0);
-        const double q = HBAR * p.omega0();
-        const int k = static_cast<int>(std::ceil(need / q));
+        const double muE = muOf(lt, 0);
+        const int k = static_cast<int>(std::ceil(muE * C2 / (HBAR * p.omega0()) - 1e-12));
         if (p.n < k || uniform(0, 1) >= EMIT_PROB) return false;
-        const double gamma = (k * q - oscEnergy(lt, 0)) / (massOf(lt) * C * C);
-        const double v = C * std::sqrt(1.0 - 1.0 / (gamma * gamma));
-        double ox, oy;
-        p.displacement(ox, oy);
-        double l = std::hypot(ox, oy);
-        if (l < 1e-9) { ox = -p.dy; oy = p.dx; l = std::hypot(ox, oy); }
-        if (l < 1e-9) { ox = 1; oy = 0; l = 1; }
-        ox /= l; oy /= l;
-        const double d = p.r + PT[lt] + 1;
-        Particle e(std::clamp(p.x + ox * d, 1.0 * PT[lt], width - 1.0 * PT[lt]),
-                   std::clamp(p.y + oy * d, 1.0 * PT[lt], height - 1.0 * PT[lt]), lt, ox * v, oy * v, 0, PI / 2);
+        const double M = p.mu(), m1 = muOf(p.type, p.n - k), m2 = muE;
+        if (M < m1 + m2) return false;
+        const double q = C * std::sqrt((M * M - (m1 + m2) * (m1 + m2)) * (M * M - (m1 - m2) * (m1 - m2))) / (2 * M);
+        Vec3 d = p.wobbleDir();
+        if (std::sin(p.phi) < 0) d = -d;
+        const FourMom a = boost({energyOf(m1, -d * q), -d * q}, p.v);
+        const FourMom b = boost({energyOf(m2, d * q), d * q}, p.v);
         p.n -= k;
-        out.push_back(e);
+        p.v = tangent(p.u, a.p * (C2 / a.E));
+        const Vec3 ue = (p.pos() + d * (p.r + PT[lt] + 1)).normalized();
+        out.push_back(make(ue, lt, transport(ue, b.p * (C2 / b.E)), 0, PI / 2));
         return true;
     }
 
-    // Creation from the sum of the colliding waves:
-    //  crests of the superposition (over WINDOW_PERIODS of the slowest wave) above threshold -> children,
-    //  crest spacing (local frequency) -> child type, crest time -> direction, crest height -> speed weight.
-    bool Model::create(const std::vector<Particle> &in, const double E, const int slots, std::vector<Particle> &out) {
+    // Creation from the sum of the colliding waves, with exact four-momentum conservation:
+    //  crests of the superposition -> children (count, type from local frequency, direction from crest time,
+    //  speed weight from crest height); solved in the zero-momentum frame, boosted back to the lab.
+    bool Model::create(const std::vector<Particle> &in, const int slots, std::vector<Particle> &out) {
         std::vector<const Wave *> ws;
         for (const auto &p: in) ws.push_back(&p);
         const Superposition sum(ws);
+        Frame fr = frameOf(in);
+        fr.P = sum.totalWavevector(fr.c) * HBAR; // momentum = HBAR * sum of wavevectors
+        fr.beta = fr.P * (C2 / fr.E);
+
         const double window = WINDOW_PERIODS * 2 * PI / sum.minFrequency();
         auto crests = sum.crests(window, CREST_THRESHOLD);
 
-        // snapshot for display
         lastWave = {};
         constexpr int S = 160;
         const double norm = sum.maxAmplitude();
-        for (int i = 0; i < S; i++) lastWave.samples.push_back(static_cast<float>(sum.valueAt(window * i / (S - 1)) / norm));
+        for (int i = 0; i < S; i++)
+            lastWave.samples.push_back(static_cast<float>(sum.valueAt(window * i / (S - 1)) / norm));
 
         std::ranges::sort(crests, [](const Crest &a, const Crest &b) { return a.height > b.height; });
-        if (static_cast<int>(crests.size()) > std::min(MAX_CHILDREN, slots))
-            crests.resize(std::max(0, std::min(MAX_CHILDREN, slots)));
+        const int cap = std::max(0, std::min(MAX_CHILDREN, slots));
+        if (static_cast<int>(crests.size()) > cap) crests.resize(cap);
 
-        // drop weakest crests until the children's rest + ground-state energy fits in E
+        // Fit the children's ground-state rest mass into the invariant mass:
+        // DOWNGRADE_CRESTS: a crest that can't afford its type becomes the next lighter type (heaviest first);
+        // otherwise (or when all are lightest) drop the weakest crest.
         std::vector<int> types;
+        for (const auto &c: crests) types.push_back(typeForFrequency(c.omega));
         while (!crests.empty()) {
-            types.clear();
-            double base = 0;
-            for (const auto &c: crests) {
-                types.push_back(typeForFrequency(c.omega));
-                base += massOf(types.back()) * C * C + oscEnergy(types.back(), 0);
-            }
-            if (base <= E) break;
-            crests.pop_back();
+            double rest = 0;
+            for (const int t: types) rest += muOf(t, 0) * C2;
+            if (rest <= fr.Mc2) break;
+            int heaviest = -1;
+            for (int j = static_cast<int>(types.size()) - 1; j >= 0; j--)
+                if (types[j] > 0 && (heaviest < 0 || types[j] > types[heaviest])) heaviest = j;
+            if (DOWNGRADE_CRESTS && heaviest >= 0) types[heaviest]--;
+            else { crests.pop_back(); types.pop_back(); }
         }
         for (size_t j = 0; j < crests.size(); j++) {
             lastWave.crestAt.push_back(static_cast<float>(crests[j].t / window));
             lastWave.crestType.push_back(types[j]);
         }
-        if (crests.empty()) return false;
-
         const int n = static_cast<int>(crests.size());
-        double base = 0, hSum = 0, hMax = 0;
-        for (int j = 0; j < n; j++) {
-            base += massOf(types[j]) * C * C + oscEnergy(types[j], 0);
-            hSum += crests[j].height;
-            hMax = std::max(hMax, crests[j].height);
-        }
-        const double spare = E - base;
+        if (n < 2) return false; // one body can't take both E and p unless its mass == M
 
-        // direction reference: total momentum of the cluster
-        double mx = 0, my = 0, mt = 0, px = 0, py = 0;
-        for (const auto &p: in) {
-            mx += p.m * p.x; my += p.m * p.y; mt += p.m;
-            px += p.gamma() * p.m * p.dx; py += p.gamma() * p.m * p.dy;
-        }
-        mx /= mt; my /= mt;
-        const double theta = std::atan2(py, px);
+        const Vec3 e1 = fr.P.len() > 1e-12 ? fr.P.normalized() : anyTangent(fr.c);
+        const Vec3 e2 = fr.c.cross(e1);
+        double hSum = 0, hMax = 0;
+        for (const auto &c: crests) { hSum += c.height; hMax = std::max(hMax, c.height); }
 
-        double sumR = 0, maxR = 0;
-        for (const int t: types) { sumR += PT[t]; maxR = std::max<double>(maxR, PT[t]); }
-        const double ring = n == 1 ? 0 : std::max(1.2 * sumR / PI, maxR) + 1;
-
-        std::vector<double> w;
-        for (int j = 0; j < n; j++) w.push_back(crests[j].height / hMax);
-
-        // Build children for given types; solve the common speed scale s so energy == E.
         std::vector<Particle> kids;
-        double s = 0;
+        std::vector<double> labGamma(n);
         auto build = [&]() -> bool {
-            kids.clear();
-            double rest = 0, oscTotal = 0;
-            for (int j = 0; j < n; j++) rest += massOf(types[j]) * C * C + oscEnergy(types[j], 0);
-            const double spareNow = E - rest;
-            if (spareNow < 0) return false;
+            double rest0 = 0;
+            for (const int t: types) rest0 += muOf(t, 0) * C2;
+            const double spare = fr.Mc2 - rest0;
+            if (spare < 0) return false;
+            std::vector<int> lvl(n);
+            std::vector<double> mu(n);
+            std::vector<Vec3> a(n);
+            double sumR = 0, maxR = 0;
             for (int j = 0; j < n; j++) {
-                const double a = theta + 2 * PI * crests[j].t / window;
-                const int lvl = static_cast<int>(EXCITE * spareNow * (crests[j].height / hSum) /
-                                                 (HBAR * omega0Of(types[j])));
-                Particle k(mx + ring * std::cos(a), my + ring * std::sin(a), types[j], std::cos(a), std::sin(a),
-                           lvl, PI / 2);
-                k.x = std::clamp(k.x, k.r, width - k.r);
-                k.y = std::clamp(k.y, k.r, height - k.r);
-                oscTotal += k.oscillatorEnergy();
-                kids.push_back(k);
+                lvl[j] = static_cast<int>(EXCITE * spare * (crests[j].height / hSum) / (HBAR * omega0Of(types[j])));
+                mu[j] = muOf(types[j], lvl[j]);
+                const double al = 2 * PI * crests[j].t / window;
+                a[j] = (e1 * std::cos(al) + e2 * std::sin(al)) * (crests[j].height / hMax);
+                sumR += PT[types[j]];
+                maxR = std::max<double>(maxR, PT[types[j]]);
             }
-            auto f = [&](const double sc) {
-                double e = oscTotal;
-                for (int j = 0; j < n; j++) e += gammaOf(sc * w[j]) * kids[j].m * C * C;
-                return e;
-            };
-            return solveScale(f, E, V_LIMIT, s);
+            std::vector<Vec3> q;
+            if (!solveCM(mu, a, fr.Mc2, q)) return false;
+            const double ring = std::max(1.2 * sumR / PI, maxR) + 1;
+            kids.clear();
+            for (int j = 0; j < n; j++) {
+                const FourMom lab = boost({energyOf(mu[j], q[j]), q[j]}, fr.beta);
+                labGamma[j] = lab.E / (mu[j] * C2);
+                const Vec3 off = q[j].len() > 1e-12 ? q[j].normalized() : a[j].normalized();
+                const Vec3 uj = (fr.c * SPHERE_R + off * ring).normalized();
+                kids.push_back(make(uj, types[j], transport(uj, lab.p * (C2 / lab.E)), lvl[j], PI / 2));
+            }
+            return true;
         };
         if (!build()) return false;
 
-        // Space-time: a crest is seen at lab frequency; a child moving with gamma_j has its own
-        // clock slowed, so its rest-frame frequency is omega_crest * gamma_j. Re-type until stable.
+        // Space-time: a crest is seen at lab frequency; a child moving with gamma_j has its own clock
+        // slowed, so its rest-frame rate is omega_crest * gamma_j. Re-type until stable.
         for (int iter = 0; iter < 6; iter++) {
             auto retyped = types;
-            for (int j = 0; j < n; j++) retyped[j] = typeForFrequency(crests[j].omega * gammaOf(s * w[j]));
+            for (int j = 0; j < n; j++) retyped[j] = typeForFrequency(crests[j].omega * labGamma[j]);
             if (retyped == types) break;
             const auto prev = types;
             types = retyped;
-            if (!build()) { types = prev; build(); break; } // new types too heavy for E: keep last valid
+            if (!build()) { types = prev; build(); break; }
         }
         for (int j = 0; j < n; j++) lastWave.crestType[j] = types[j];
-        (void) spare;
-
-        for (int j = 0; j < n; j++) {
-            kids[j].dx *= s * w[j];
-            kids[j].dy *= s * w[j];
-            out.push_back(kids[j]);
-        }
+        out.insert(out.end(), kids.begin(), kids.end());
         lastWave.created = true;
         return true;
     }
 
-    void Model::bounce(const std::vector<Particle> &in, const double E, std::vector<Particle> &out) {
-        std::vector<Particle> b = in;
-        if (b.size() == 2) {
-            auto &p = b[0], &q = b[1];
-            double nx = p.x - q.x, ny = p.y - q.y;
-            double nl = std::hypot(nx, ny);
-            if (nl < 1e-9) { nx = 1; ny = 0; nl = 1; }
-            nx /= nl; ny /= nl;
-            const double d = (p.dx - q.dx) * nx + (p.dy - q.dy) * ny;
-            const double mt = p.m + q.m;
-            p.dx -= 2 * q.m / mt * d * nx; p.dy -= 2 * q.m / mt * d * ny;
-            q.dx += 2 * p.m / mt * d * nx; q.dy += 2 * p.m / mt * d * ny;
+    // Elastic scatter in the zero-momentum frame: energy and momentum exact, oscillator levels unchanged.
+    void Model::bounce(const std::vector<Particle> &in, std::vector<Particle> &out) {
+        const Frame fr = frameOf(in);
+        const size_t n = in.size();
+        std::vector<Vec3> q(n);
+        std::vector<double> mu(n);
+        for (size_t i = 0; i < n; i++) {
+            mu[i] = in[i].mu();
+            q[i] = boost({in[i].energy(), transport(fr.c, in[i].momentum())}, -fr.beta).p;
+        }
+        if (n == 2) {
+            Vec3 nrm = tangent(fr.c, in[0].pos() - in[1].pos()).normalized();
+            if (nrm.len() < 0.5) nrm = anyTangent(fr.c);
+            for (auto &x: q) x -= nrm * (2 * x.dot(nrm));
         } else {
-            double mx = 0, my = 0, mt = 0;
-            for (const auto &p: b) { mx += p.m * p.x; my += p.m * p.y; mt += p.m; }
-            mx /= mt; my /= mt;
-            for (auto &p: b) {
-                double nx = p.x - mx, ny = p.y - my;
-                const double nl = std::hypot(nx, ny);
-                if (nl < 1e-9) continue;
-                nx /= nl; ny /= nl;
-                const double d = p.dx * nx + p.dy * ny;
-                if (d < 0) { p.dx -= 2 * d * nx; p.dy -= 2 * d * ny; } // make it outward
+            for (size_t i = 0; i < n; i++) {
+                const Vec3 dl = tangent(fr.c, in[i].u - fr.c).normalized();
+                const double d = q[i].dot(dl);
+                if (d < 0) q[i] -= dl * (2 * d); // make it outward
             }
+            std::vector<Vec3> solved;
+            if (solveCM(mu, q, fr.Mc2, solved)) q = solved;
+            else failed++;
         }
-        // rescale speeds so the cluster's energy is exactly E (oscillator levels unchanged)
-        double maxV = 0, osc = 0;
-        for (const auto &p: b) { maxV = std::max(maxV, p.speed()); osc += p.oscillatorEnergy(); }
-        double s = 1;
-        if (maxV > 1e-12) {
-            auto f = [&](const double k) {
-                double e = osc;
-                for (const auto &p: b) e += gammaOf(k * p.speed()) * p.m * C * C;
-                return e;
-            };
-            if (!solveScale(f, E, V_LIMIT / maxV, s)) { s = 1; failed++; }
+        for (size_t i = 0; i < n; i++) {
+            const FourMom lab = boost({energyOf(mu[i], q[i]), q[i]}, fr.beta);
+            Particle b = in[i];
+            b.v = transport(b.u, lab.p * (C2 / lab.E));
+            out.push_back(b);
         }
-        for (auto &p: b) { p.dx *= s; p.dy *= s; out.push_back(p); }
     }
 
     void Model::collideAll() {
@@ -365,15 +434,13 @@ namespace qnt {
         for (auto &[root, c]: clusters) pending += static_cast<int>(c.size());
 
         for (auto &[root, c]: clusters) {
-            double E = 0;
-            for (const auto &p: c) E += p.energy();
             pending -= static_cast<int>(c.size());
             const int slots = MAX_PARTICLES - static_cast<int>(next.size()) - pending;
             if (energetic[root]) {
-                if (create(c, E, slots, next)) { creations++; continue; }
-                destructive++; // waves cancelled: no crest survived
+                if (create(c, slots, next)) { creations++; continue; }
+                destructive++; // waves cancelled or kinematically impossible
             }
-            bounce(c, E, next);
+            bounce(c, next);
             bounces++;
         }
         particles = std::move(next);

@@ -35,6 +35,12 @@ namespace qnt {
         return m;
     }
 
+    Vec3 Superposition::totalWavevector(const Vec3 &at) const {
+        Vec3 k;
+        for (const auto *w: waves) k += transport(at, w->wavevector());
+        return k;
+    }
+
     std::vector<Crest> Superposition::crests(const double window, const double threshold, const int samples) const {
         const double dt = window / (samples - 1);
         std::vector<double> v(samples);

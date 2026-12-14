@@ -8,21 +8,26 @@
 #include <random>
 #include <vector>
 
+#include "Vec3.h"
 #include "Wave.h"
 
 namespace qnt {
     // ---- tunables (see CLAUDE.md "Physics rules") ----
-    // Units: time = ticks, length unit L = SPEED_PX px, so |v| = 1 means 1 L per tick.
-    constexpr double C = 0.5; // light speed, |v| < C
+    // Units: time = ticks, length unit L = SPEED_PX px, velocity in L/tick, |v| < C.
+    constexpr double C = 0.5; // light speed
     constexpr int PT[] = {2, 3, 5}; // allowed radii (px)
     constexpr int PT_COUNT = sizeof(PT) / sizeof(PT[0]);
     constexpr double SPEED_PX = 10.0; // px per length unit
-    constexpr double K_SPRING = 0.36; // oscillator stiffness: omega0 = sqrt(K/m)
-    constexpr double HBAR = 0.6; // oscillator quantum: E_n = HBAR*omega0*(n + 1/2)
+    constexpr double SPHERE_R = 236.0; // sphere radius, px (area ~ a 1000x700 screen)
+    constexpr double OMEGA_PER_MASS = 0.02; // clock rate: omega0 = OMEGA_PER_MASS * m (heavier = faster)
+    constexpr double HBAR = 0.2; // E_osc = HBAR*omega0*(n + 1/2), p = HBAR*k
+    constexpr double WAVE_PX = 4.0; // wave amplitude per sqrt(quantum): A = WAVE_PX * sqrt(n + 1/2)
     constexpr double CREST_THRESHOLD = 0.5; // crest counts if psi >= this * sum(A)
     constexpr double WINDOW_PERIODS = 2.0; // superposition sampled over N periods of the slowest wave
     constexpr double EXCITE = 0.3; // share of spare energy that goes into oscillator levels
-    constexpr double EMIT_PROB = 0.1; // chance per crest that an excited oscillator emits a particle
+    constexpr double EMIT_PROB = 0.1; // chance per crest that an excited oscillator emits
+    constexpr bool DOWNGRADE_CRESTS = false; // true: unaffordable crests become lighter types (heavy matter melts)
+                                             // false: weakest crests are dropped (heavy matter is kinematically stable)
     constexpr int MAX_CHILDREN = 6;
     constexpr int MAX_PARTICLES = 600;
 
@@ -30,40 +35,42 @@ namespace qnt {
 
     double omega0Of(int type);
 
-    // A particle is a wave: an internal quantum harmonic oscillator whose clock
-    // runs on proper time. It wobbles perpendicular to its motion, so its path traces the wave.
+    // A particle is a wave on the sphere: an internal quantum harmonic oscillator whose phase
+    // is its own clock (a point on a circle), advancing with proper time.
     class Particle : public Wave {
     public:
-        double x, y; // center (guiding) position, px
-        double dx, dy; // velocity, |v| < C
+        long id = 0;
+        Vec3 u; // position: unit vector on the sphere
+        Vec3 v; // velocity: tangent at u, L/tick
         int type; // index into PT
-        double r; // radius = PT[type]
-        double m; // mass = r^2
+        double r; // radius = PT[type], px
+        double m; // bare mass = r^2
         int n; // oscillator level
-        double phi; // oscillator phase
-        double tau = 0; // proper time lived
+        double phi; // clock phase in [0, 2pi)
+        double tau = 0; // proper time lived, ticks
 
-        Particle(double x, double y, int type, double dx, double dy, int n = 0, double phi = 0);
+        Particle(const Vec3 &u, int type, const Vec3 &v, int n = 0, double phi = 0);
 
-        double speed() const;
-
+        Vec3 pos() const { return u * SPHERE_R; } // px, 3D
+        double speed() const { return v.len(); }
         double gamma() const;
+        double omega0() const; // rest-frame clock rate
 
-        double omega0() const; // rest-frame frequency
+        double oscillatorEnergy() const; // HBAR*omega0*(n + 1/2)
+        double mu() const; // rest mass incl. internal energy: m + E_osc / C^2
+        double energy() const; // gamma * mu * C^2
+        Vec3 momentum() const; // gamma * mu * v
 
         // Wave
-        double amplitude() const override; // in px
-        double frequency() const override; // omega0 / gamma  (time dilation)
+        double amplitude() const override; // px, counts quanta: WAVE_PX * sqrt(n + 1/2)
+        double frequency() const override; // omega0 / gamma (time dilation)
         double phase() const override { return phi; }
-
-        double kineticEnergy() const; // gamma*m*C^2 (incl. rest)
-        double oscillatorEnergy() const; // HBAR*omega0*(n + 1/2)
-        double energy() const;
+        Vec3 wavevector() const override { return momentum() / HBAR; }
 
         bool tick(); // advance clock by one lab tick; true if the wobble passed a crest
 
-        // current wobble offset (px), perpendicular to velocity; this is the drawn position delta
-        void displacement(double &ox, double &oy) const;
+        Vec3 wobbleDir() const; // tangent, perpendicular to motion
+        Vec3 drawPos() const; // px, 3D, including the wobble
 
         bool isCollidingWith(const Particle &other) const;
 
@@ -82,14 +89,14 @@ namespace qnt {
     class Model {
     public:
         std::vector<Particle> particles;
-        int width;
-        int height;
 
         long ticks = 0, creations = 0, bounces = 0, destructive = 0, emissions = 0, failed = 0;
         double initialEnergy = 0;
+        Vec3 initialL; // total angular momentum about the sphere center
+        double scaleL = 1; // sum of |L_i| at init, to express drift
         WaveSnapshot lastWave;
 
-        Model(int count, int width, int height);
+        explicit Model(int count);
 
         void init();
 
@@ -97,23 +104,32 @@ namespace qnt {
 
         double totalEnergy() const;
 
+        Vec3 totalAngularMomentum() const;
+
+        const Particle *find(long id) const;
+
     private:
         int initialCount;
+        long nextId = 1;
         std::mt19937 rng{std::random_device{}()};
 
         double uniform(double a, double b);
 
         int randInt(int a, int b);
 
-        bool move(Particle &p) const;
+        Vec3 randomUnit();
+
+        Particle make(const Vec3 &u, int type, const Vec3 &v, int n, double phi);
+
+        static bool move(Particle &p);
 
         bool emit(Particle &p, std::vector<Particle> &out);
 
         void collideAll();
 
-        bool create(const std::vector<Particle> &in, double E, int slots, std::vector<Particle> &out);
+        bool create(const std::vector<Particle> &in, int slots, std::vector<Particle> &out);
 
-        void bounce(const std::vector<Particle> &in, double E, std::vector<Particle> &out);
+        void bounce(const std::vector<Particle> &in, std::vector<Particle> &out);
     };
 }
 
