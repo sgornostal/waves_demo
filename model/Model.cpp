@@ -143,14 +143,18 @@ namespace qnt {
         return WAVE_PX * std::sqrt(n + 0.5);
     }
 
-    double Particle::frequency() const { return omega0() / gamma(); }
+    // Only differences in potential are observable; on a closed sphere the uniform part is a global
+    // time dilation nobody can see, so the clock rate is measured against the mean potential.
+    double Particle::alpha() const { return std::max(ALPHA_MIN, 1.0 + (grav - gravMean) / C2); }
+
+    double Particle::frequency() const { return alpha() * omega0() / gamma(); }
 
     bool Particle::tick() {
         const double before = phi;
         phi += frequency();
         const bool crest = (before < PI / 2 && phi >= PI / 2) || phi >= 2.5 * PI;
         phi = std::fmod(phi, 2 * PI);
-        tau += 1.0 / gamma();
+        tau += alpha() / gamma();
         return crest;
     }
 
@@ -218,6 +222,7 @@ namespace qnt {
             particles.push_back(make(u, randInt(0, PT_COUNT - 1), dir * (uniform(0.05, 0.5) * C), randInt(0, 2),
                                      uniform(0, 2 * PI)));
         }
+        computeGravity();
         initialEnergy = totalEnergy();
         initialL = totalAngularMomentum();
         scaleL = 0;
@@ -227,7 +232,70 @@ namespace qnt {
     double Model::totalEnergy() const {
         double e = 0;
         for (const auto &p: particles) e += p.energy();
-        return e;
+        return e + potentialEnergy();
+    }
+
+    // U = sum over pairs of -G mu_i mu_j / sqrt(d^2 + eps^2), d = chord distance in L
+    double Model::potentialEnergy() const {
+        if (!gravity) return 0;
+        double u = 0;
+        const size_t n = particles.size();
+        for (size_t i = 0; i < n; i++)
+            for (size_t j = i + 1; j < n; j++) {
+                const double d2 = (particles[i].pos() - particles[j].pos()).len2() / (SPEED_PX * SPEED_PX);
+                u -= G_GRAV * particles[i].mu() * particles[j].mu() / std::sqrt(d2 + SOFTEN_L * SOFTEN_L);
+            }
+        return u;
+    }
+
+    double Model::potentialAt(const Vec3 &u, const std::vector<long> &skip) const {
+        if (!gravity) return 0;
+        double phi = 0;
+        const Vec3 x = u * SPHERE_R;
+        for (const auto &p: particles) {
+            if (std::ranges::find(skip, p.id) != skip.end()) continue;
+            const double d2 = (x - p.pos()).len2() / (SPEED_PX * SPEED_PX);
+            phi -= G_GRAV * p.mu() / std::sqrt(d2 + SOFTEN_L * SOFTEN_L);
+        }
+        return phi;
+    }
+
+    void Model::setGravity(const bool on) {
+        gravity = on;
+        computeGravity();
+        initialEnergy = totalEnergy();
+    }
+
+    void Model::computeGravity() {
+        for (auto &p: particles) { p.grav = 0; p.force = {}; }
+        if (!gravity) return;
+        const size_t n = particles.size();
+        for (size_t i = 0; i < n; i++)
+            for (size_t j = i + 1; j < n; j++) {
+                auto &a = particles[i];
+                auto &b = particles[j];
+                const Vec3 d = (a.pos() - b.pos()) / SPEED_PX; // L
+                const double s = std::sqrt(d.len2() + SOFTEN_L * SOFTEN_L);
+                a.grav -= G_GRAV * b.mu() / s;
+                b.grav -= G_GRAV * a.mu() / s;
+                const Vec3 f = d * (G_GRAV * a.mu() * b.mu() / (s * s * s)); // pulls a toward b
+                a.force -= f;
+                b.force += f;
+            }
+        double mean = 0;
+        for (const auto &p: particles) mean += p.grav;
+        mean /= std::max<size_t>(1, n);
+        for (auto &p: particles) p.gravMean = mean;
+    }
+
+    // Change momentum by force * dt (tangent part); velocity follows from p = gamma mu v.
+    void Model::kick(const double dt) {
+        if (!gravity) return;
+        for (auto &p: particles) {
+            const double mu = p.mu();
+            const Vec3 P = p.momentum() + tangent(p.u, p.force) * dt;
+            p.v = P / std::sqrt(mu * mu + P.len2() / C2);
+        }
     }
 
     Vec3 Model::totalAngularMomentum() const {
@@ -353,17 +421,47 @@ namespace qnt {
             }
             return true;
         };
+        // gravitational clock rate at the collision point (crest frequencies are slowed by it too)
+        std::vector<long> ids;
+        for (const auto &p: in) ids.push_back(p.id);
+        const double alphaC = std::max(ALPHA_MIN, 1.0 + (potentialAt(fr.c, {}) - in[0].gravMean) / C2);
+
         if (!build()) return false;
 
         // Space-time: a crest is seen at lab frequency; a child moving with gamma_j has its own clock
         // slowed, so its rest-frame rate is omega_crest * gamma_j. Re-type until stable.
         for (int iter = 0; iter < 6; iter++) {
             auto retyped = types;
-            for (int j = 0; j < n; j++) retyped[j] = typeForFrequency(crests[j].omega * labGamma[j]);
+            for (int j = 0; j < n; j++) retyped[j] = typeForFrequency(crests[j].omega * labGamma[j] / alphaC);
             if (retyped == types) break;
             const auto prev = types;
             types = retyped;
             if (!build()) { types = prev; build(); break; }
+        }
+        // Gravity: children have different rest mass and positions than parents, so potential energy changes.
+        // Pay for it from the local energy budget (iterate: the budget changes the children).
+        if (gravity) {
+            const double E0 = fr.E;
+            auto mutual = [](const std::vector<Particle> &v) {
+                double u = 0;
+                for (size_t i = 0; i < v.size(); i++)
+                    for (size_t j = i + 1; j < v.size(); j++) {
+                        const double d2 = (v[i].pos() - v[j].pos()).len2() / (SPEED_PX * SPEED_PX);
+                        u -= G_GRAV * v[i].mu() * v[j].mu() / std::sqrt(d2 + SOFTEN_L * SOFTEN_L);
+                    }
+                return u;
+            };
+            double uBefore = mutual(in);
+            for (const auto &p: in) uBefore += p.mu() * potentialAt(p.u, ids);
+            for (int iter = 0; iter < 6; iter++) {
+                double uAfter = mutual(kids);
+                for (const auto &k: kids) uAfter += k.mu() * potentialAt(k.u, ids);
+                fr.E = E0 - (uAfter - uBefore);
+                if (std::abs(fr.E - E0) > 0.2 * E0) return false; // too deep a well: refuse, bounce instead
+                fr.Mc2 = std::sqrt(std::max(0.0, fr.E * fr.E - fr.P.len2() * C2));
+                fr.beta = fr.P * (C2 / fr.E);
+                if (!build()) return false;
+            }
         }
         for (int j = 0; j < n; j++) lastWave.crestType[j] = types[j];
         out.insert(out.end(), kids.begin(), kids.end());
@@ -446,13 +544,18 @@ namespace qnt {
         particles = std::move(next);
     }
 
+    // One tick: local collisions, then leapfrog (half kick, drift on the sphere, half kick).
     void Model::update() {
         collideAll();
+        computeGravity();
+        kick(0.5);
         std::vector<Particle> emitted;
         for (auto &p: particles)
             if (move(p) && static_cast<int>(particles.size() + emitted.size()) < MAX_PARTICLES && emit(p, emitted))
                 emissions++;
         particles.insert(particles.end(), emitted.begin(), emitted.end());
+        computeGravity();
+        kick(0.5);
         ticks++;
     }
 }

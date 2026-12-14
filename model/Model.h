@@ -28,6 +28,9 @@ namespace qnt {
     constexpr double EMIT_PROB = 0.1; // chance per crest that an excited oscillator emits
     constexpr bool DOWNGRADE_CRESTS = false; // true: unaffordable crests become lighter types (heavy matter melts)
                                              // false: weakest crests are dropped (heavy matter is kinematically stable)
+    constexpr double G_GRAV = 0.001; // gravity strength: Phi = -G * sum(mu_j / sqrt(d^2 + eps^2)), d in L
+    constexpr double SOFTEN_L = 3.0; // softening eps, in L; compactness G*mu/(eps*C^2) must stay << 0.5 (horizon)
+    constexpr double ALPHA_MIN = 0.01; // clock rate floor (alpha <= 0 would be a horizon)
     constexpr int MAX_CHILDREN = 6;
     constexpr int MAX_PARTICLES = 600;
 
@@ -48,12 +51,16 @@ namespace qnt {
         int n; // oscillator level
         double phi; // clock phase in [0, 2pi)
         double tau = 0; // proper time lived, ticks
+        double grav = 0; // gravitational potential Phi here (from all others)
+        double gravMean = 0; // mean Phi over all particles (clock rate is relative to it)
+        Vec3 force; // gravitational force (3D, projected to tangent when applied)
 
         Particle(const Vec3 &u, int type, const Vec3 &v, int n = 0, double phi = 0);
 
         Vec3 pos() const { return u * SPHERE_R; } // px, 3D
         double speed() const { return v.len(); }
         double gamma() const;
+        double alpha() const; // gravitational clock rate: 1 + (Phi - <Phi>) / C^2
         double omega0() const; // rest-frame clock rate
 
         double oscillatorEnergy() const; // HBAR*omega0*(n + 1/2)
@@ -63,7 +70,7 @@ namespace qnt {
 
         // Wave
         double amplitude() const override; // px, counts quanta: WAVE_PX * sqrt(n + 1/2)
-        double frequency() const override; // omega0 / gamma (time dilation)
+        double frequency() const override; // alpha * omega0 / gamma (gravity and speed slow the clock)
         double phase() const override { return phi; }
         Vec3 wavevector() const override { return momentum() / HBAR; }
 
@@ -90,6 +97,7 @@ namespace qnt {
     public:
         std::vector<Particle> particles;
 
+        bool gravity = true;
         long ticks = 0, creations = 0, bounces = 0, destructive = 0, emissions = 0, failed = 0;
         double initialEnergy = 0;
         Vec3 initialL; // total angular momentum about the sphere center
@@ -102,7 +110,13 @@ namespace qnt {
 
         void update();
 
-        double totalEnergy() const;
+        double totalEnergy() const; // kinetic incl. rest (gamma mu C^2) + gravitational potential energy
+
+        double potentialEnergy() const;
+
+        void setGravity(bool on); // toggles and re-baselines energy
+
+        void computeGravity(); // fills grav and force for every particle
 
         Vec3 totalAngularMomentum() const;
 
@@ -122,6 +136,11 @@ namespace qnt {
         Particle make(const Vec3 &u, int type, const Vec3 &v, int n, double phi);
 
         static bool move(Particle &p);
+
+        void kick(double dt);
+
+        // Potential at unit point u from all current particles except those whose id is in `skip`.
+        double potentialAt(const Vec3 &u, const std::vector<long> &skip) const;
 
         bool emit(Particle &p, std::vector<Particle> &out);
 
