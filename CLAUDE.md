@@ -17,7 +17,13 @@ Exploratory project: rules evolve; keep this spec in sync with the code. Ideas &
 CMAKE=/Applications/CLion.app/Contents/plugins/cmake/bin/cmake/mac/x64/bin/cmake
 $CMAKE --build cmake-build-debug && ./cmake-build-debug/demo_engine
 ```
-Keys: SPACE pause, N step, R reset, T trails. Mouse: drag rotates the globe, click shows a particle's clock.
+Keys: SPACE pause, N step, R reset, T trails, G gravity on/off, [ ] gravity strength, C color by clock rate,
+L load overlay. Mouse: drag rotates the globe, click shows a particle's clock.
+
+## Branches
+- `main` — v3 baseline (no gravity).
+- `gravity-clocks` — gravity A: clock slowdown sourced by rest mass (GR weak-field view), energy conserved.
+- `gravity-compute` — gravity B (this branch): clock slowdown sourced by computation load.
 
 ## Physics rules (v3: sphere, four-momentum)
 
@@ -51,7 +57,16 @@ Units: time = ticks; length unit L = `SPEED_PX` px; velocity in L/tick, `|v| < C
     re-solve; boosted back. E and p exact; levels unchanged.
 11. **Emission with recoil**: at a wobble crest, if `n ≥ k` quanta pay for the lightest particle, with prob
     `EMIT_PROB`: two-body decay in the emitter's rest frame (`μ → μ(n−k) + μ_light`), boosted by its velocity.
-12. **Not conserved (open)**: particle count, bare mass; angular momentum only approximately.
+13. **Gravity B (branch gravity-compute)**:
+    - collision broad phase is local: 3D grid of `CELL_PX` cells, only neighbouring cells checked;
+    - work per tick: each pair check `COST_CHECK` (half to each cell), bounce `COST_BOUNCE`,
+      creation `COST_CREATE`, emission `COST_EMIT`, charged to the event's cell;
+    - load = EMA of work (`LOAD_MEMORY`), smoothed with a Gaussian (`LOAD_SIGMA_PX`);
+    - clock rate `α = 1 − k·(load − ⟨load⟩)`, floor `ALPHA_MIN`; clocks tick `α·ω0/γ`;
+    - force toward slower clocks `F = μC²∇α` (same law as GR weak field), leapfrog;
+    - creation pays the change of `μΦ`, `Φ = C²(α−1)`;
+    - energy `Σ γμC² + Σ μΦ` is NOT conserved: the source is not energy and changes in time.
+14. **Not conserved (open)**: particle count, bare mass; angular momentum only approximately.
 
 ## Observed (headless, 200 particles, 6000 ticks)
 - v1 (flat box, harmonic well, random fission): steady ~180, mostly light & fast.
@@ -61,3 +76,7 @@ Units: time = ticks; length unit L = `SPEED_PX` px; velocity in L/tick, `|v| < C
     (light quanta too small to pay for a particle).
   - downgrade rule: all heavy melt into light within ~1000 ticks (~500 light); heavy never re-forms
     (light+light invariant mass ≈ 2.3 < 6.25). Matter needs a conserved charge to be stable.
+- gravity B, k scan (6000 ticks): energy always grows (time-varying field pumps it).
+  k=0.0003 barely visible (+9% E); k=0.001 slow build-up to the 600 cap (+67% E);
+  k=0.002 heating makes heavy/middle particles; k=0.003 runaway collapse ("computational black hole":
+  density² feedback, clocks at the floor, v → C).

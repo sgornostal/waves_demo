@@ -143,14 +143,14 @@ namespace qnt {
         return WAVE_PX * std::sqrt(n + 0.5);
     }
 
-    double Particle::frequency() const { return omega0() / gamma(); }
+    double Particle::frequency() const { return alpha * omega0() / gamma(); }
 
     bool Particle::tick() {
         const double before = phi;
         phi += frequency();
         const bool crest = (before < PI / 2 && phi >= PI / 2) || phi >= 2.5 * PI;
         phi = std::fmod(phi, 2 * PI);
-        tau += 1.0 / gamma();
+        tau += alpha / gamma();
         return crest;
     }
 
@@ -218,6 +218,9 @@ namespace qnt {
             particles.push_back(make(u, randInt(0, PT_COUNT - 1), dir * (uniform(0.05, 0.5) * C), randInt(0, 2),
                                      uniform(0, 2 * PI)));
         }
+        load.clear();
+        work.clear();
+        computeField();
         initialEnergy = totalEnergy();
         initialL = totalAngularMomentum();
         scaleL = 0;
@@ -226,8 +229,91 @@ namespace qnt {
 
     double Model::totalEnergy() const {
         double e = 0;
-        for (const auto &p: particles) e += p.energy();
+        for (const auto &p: particles) e += p.energy() + p.mu() * C2 * (p.alpha - 1.0);
         return e;
+    }
+
+    void Model::setGravity(const bool on) {
+        gravity = on;
+        computeField();
+        initialEnergy = totalEnergy();
+    }
+
+    // ---------------- gravity B: computation load ----------------
+
+    namespace {
+        constexpr int CELL_SPAN = 64; // cells per axis in the key encoding (sphere spans ~12)
+        constexpr int CELL_OFF = CELL_SPAN / 2;
+    }
+
+    long long Model::cellKey(const Vec3 &pos) {
+        const auto ix = static_cast<long long>(std::floor(pos.x / CELL_PX)) + CELL_OFF;
+        const auto iy = static_cast<long long>(std::floor(pos.y / CELL_PX)) + CELL_OFF;
+        const auto iz = static_cast<long long>(std::floor(pos.z / CELL_PX)) + CELL_OFF;
+        return (ix * CELL_SPAN + iy) * CELL_SPAN + iz;
+    }
+
+    Vec3 Model::cellCenter(const long long key) {
+        const long long iz = key % CELL_SPAN, iy = key / CELL_SPAN % CELL_SPAN, ix = key / CELL_SPAN / CELL_SPAN;
+        return Vec3{(ix - CELL_OFF + 0.5) * CELL_PX, (iy - CELL_OFF + 0.5) * CELL_PX, (iz - CELL_OFF + 0.5) * CELL_PX};
+    }
+
+    void Model::addWork(const Vec3 &pos, const double units) { work[cellKey(pos)] += units; }
+
+    void Model::updateLoad() {
+        for (auto &[k, l]: load) l *= 1.0 - LOAD_MEMORY;
+        for (const auto &[k, w]: work) load[k] += LOAD_MEMORY * w;
+        std::erase_if(load, [](const auto &kv) { return kv.second < 1e-3; });
+        work.clear();
+    }
+
+    // Gaussian-smoothed load: sum over cells of load_c * exp(-d^2 / 2 sigma^2); optional gradient (per px).
+    double Model::loadAt(const Vec3 &pos, Vec3 *grad) const {
+        constexpr double s2 = LOAD_SIGMA_PX * LOAD_SIGMA_PX;
+        double rho = 0;
+        Vec3 g;
+        for (const auto &[k, l]: load) {
+            const Vec3 d = pos - cellCenter(k);
+            const double d2 = d.len2();
+            if (d2 > 9 * s2) continue;
+            const double w = l * std::exp(-0.5 * d2 / s2);
+            rho += w;
+            g -= d * (w / s2);
+        }
+        if (grad) *grad = g;
+        return rho;
+    }
+
+    // alpha = 1 - K (load - <load>); things fall toward slower clocks: F = mu C^2 grad(alpha)  (GR weak field)
+    void Model::computeField() {
+        if (!gravity || particles.empty()) {
+            for (auto &p: particles) { p.alpha = 1; p.force = {}; }
+            meanLoad = 0;
+            return;
+        }
+        std::vector<double> rho(particles.size());
+        std::vector<Vec3> grad(particles.size());
+        double mean = 0;
+        for (size_t i = 0; i < particles.size(); i++) {
+            rho[i] = loadAt(particles[i].pos(), &grad[i]);
+            mean += rho[i];
+        }
+        meanLoad = mean / static_cast<double>(particles.size());
+        for (size_t i = 0; i < particles.size(); i++) {
+            auto &p = particles[i];
+            p.alpha = std::max(ALPHA_MIN, 1.0 - kLoad * (rho[i] - meanLoad));
+            // grad alpha per L = -K * grad rho (per px) * SPEED_PX
+            p.force = grad[i] * (-kLoad * SPEED_PX * p.mu() * C2);
+        }
+    }
+
+    void Model::kick(const double dt) {
+        if (!gravity) return;
+        for (auto &p: particles) {
+            const double mu = p.mu();
+            const Vec3 P = p.momentum() + tangent(p.u, p.force) * dt;
+            p.v = P / std::sqrt(mu * mu + P.len2() / C2);
+        }
     }
 
     Vec3 Model::totalAngularMomentum() const {
@@ -353,18 +439,36 @@ namespace qnt {
             }
             return true;
         };
+        const double alphaC = !gravity ? 1.0 : std::max(ALPHA_MIN, 1.0 - kLoad * (loadAt(fr.c * SPHERE_R) - meanLoad));
+
         if (!build()) return false;
 
         // Space-time: a crest is seen at lab frequency; a child moving with gamma_j has its own clock
         // slowed, so its rest-frame rate is omega_crest * gamma_j. Re-type until stable.
         for (int iter = 0; iter < 6; iter++) {
             auto retyped = types;
-            for (int j = 0; j < n; j++) retyped[j] = typeForFrequency(crests[j].omega * labGamma[j]);
+            for (int j = 0; j < n; j++) retyped[j] = typeForFrequency(crests[j].omega * labGamma[j] / alphaC);
             if (retyped == types) break;
             const auto prev = types;
             types = retyped;
             if (!build()) { types = prev; build(); break; }
         }
+        // Children's rest mass differs from parents': pay the change of mu * Phi locally (Phi = C^2 (alpha - 1)).
+        if (gravity) {
+            const double E0 = fr.E, phiC = C2 * (alphaC - 1.0);
+            double muIn = 0;
+            for (const auto &p: in) muIn += p.mu();
+            for (int iter = 0; iter < 4; iter++) {
+                double muOut = 0;
+                for (const auto &k: kids) muOut += k.mu();
+                fr.E = E0 - phiC * (muOut - muIn);
+                if (std::abs(fr.E - E0) > 0.2 * E0) return false;
+                fr.Mc2 = std::sqrt(std::max(0.0, fr.E * fr.E - fr.P.len2() * C2));
+                fr.beta = fr.P * (C2 / fr.E);
+                if (!build()) return false;
+            }
+        }
+        for (auto &k: kids) k.alpha = alphaC;
         for (int j = 0; j < n; j++) lastWave.crestType[j] = types[j];
         out.insert(out.end(), kids.begin(), kids.end());
         lastWave.created = true;
@@ -411,13 +515,33 @@ namespace qnt {
             if (group[i] != i) group[i] = find(group[i]);
             return group[i];
         };
+        // Local broad phase: only pairs in neighbouring 3D cells are checked. Each check is real work,
+        // charged half to each particle's cell — this is the computation load that slows clocks in B.
+        std::unordered_map<long long, std::vector<int> > grid;
+        for (int i = 0; i < n; i++) grid[cellKey(particles[i].pos())].push_back(i);
         std::vector<std::pair<int, int> > hits;
-        for (int i = 0; i < n; i++)
-            for (int j = i + 1; j < n; j++)
-                if (particles[i].isCollidingWith(particles[j])) {
-                    hits.emplace_back(i, j);
-                    group[find(i)] = find(j);
-                }
+        checksLastTick = 0;
+        for (int i = 0; i < n; i++) {
+            const Vec3 pi = particles[i].pos();
+            const long long ki = cellKey(pi);
+            for (int dx = -1; dx <= 1; dx++)
+                for (int dy = -1; dy <= 1; dy++)
+                    for (int dz = -1; dz <= 1; dz++) {
+                        const long long kj = ki + (static_cast<long long>(dx) * CELL_SPAN + dy) * CELL_SPAN + dz;
+                        const auto it = grid.find(kj);
+                        if (it == grid.end()) continue;
+                        for (const int j: it->second) {
+                            if (j <= i) continue;
+                            checksLastTick++;
+                            work[ki] += 0.5 * COST_CHECK;
+                            work[kj] += 0.5 * COST_CHECK;
+                            if (particles[i].isCollidingWith(particles[j])) {
+                                hits.emplace_back(i, j);
+                                group[find(i)] = find(j);
+                            }
+                        }
+                    }
+        }
         if (hits.empty()) return;
 
         std::unordered_map<int, bool> energetic;
@@ -436,23 +560,33 @@ namespace qnt {
         for (auto &[root, c]: clusters) {
             pending -= static_cast<int>(c.size());
             const int slots = MAX_PARTICLES - static_cast<int>(next.size()) - pending;
+            const Vec3 at = c[0].pos();
             if (energetic[root]) {
-                if (create(c, slots, next)) { creations++; continue; }
+                if (create(c, slots, next)) { creations++; addWork(at, COST_CREATE); continue; }
                 destructive++; // waves cancelled or kinematically impossible
             }
             bounce(c, next);
             bounces++;
+            addWork(at, COST_BOUNCE);
         }
         particles = std::move(next);
     }
 
+    // One tick: local collisions (measuring work), load update, then leapfrog in the load field.
     void Model::update() {
         collideAll();
+        updateLoad();
+        computeField();
+        kick(0.5);
         std::vector<Particle> emitted;
         for (auto &p: particles)
-            if (move(p) && static_cast<int>(particles.size() + emitted.size()) < MAX_PARTICLES && emit(p, emitted))
+            if (move(p) && static_cast<int>(particles.size() + emitted.size()) < MAX_PARTICLES && emit(p, emitted)) {
                 emissions++;
+                addWork(p.pos(), COST_EMIT);
+            }
         particles.insert(particles.end(), emitted.begin(), emitted.end());
+        computeField();
+        kick(0.5);
         ticks++;
     }
 }

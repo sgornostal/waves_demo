@@ -6,6 +6,7 @@
 #define DEMO_ENGINE_MODEL_H
 
 #include <random>
+#include <unordered_map>
 #include <vector>
 
 #include "Vec3.h"
@@ -28,6 +29,16 @@ namespace qnt {
     constexpr double EMIT_PROB = 0.1; // chance per crest that an excited oscillator emits
     constexpr bool DOWNGRADE_CRESTS = false; // true: unaffordable crests become lighter types (heavy matter melts)
                                              // false: weakest crests are dropped (heavy matter is kinematically stable)
+    // ---- gravity B: clocks slowed by computation load ----
+    constexpr double CELL_PX = 40.0; // 3D grid cell for local collision checks and load accounting
+    constexpr double COST_CHECK = 1.0; // work units per pair check
+    constexpr double COST_BOUNCE = 20.0;
+    constexpr double COST_EMIT = 20.0;
+    constexpr double COST_CREATE = 100.0;
+    constexpr double LOAD_MEMORY = 0.05; // load = EMA of work per tick with this rate
+    constexpr double LOAD_SIGMA_PX = 40.0; // spatial smoothing of the load field
+    constexpr double K_LOAD = 0.001; // default strength: alpha = 1 - k * (load - <load>); 0.003 collapses
+    constexpr double ALPHA_MIN = 0.01; // clock rate floor (alpha <= 0 would be a horizon)
     constexpr int MAX_CHILDREN = 6;
     constexpr int MAX_PARTICLES = 600;
 
@@ -48,6 +59,8 @@ namespace qnt {
         int n; // oscillator level
         double phi; // clock phase in [0, 2pi)
         double tau = 0; // proper time lived, ticks
+        double alpha = 1; // clock rate from computation load (set by the model each tick)
+        Vec3 force; // force toward slower clocks (3D, projected to tangent when applied)
 
         Particle(const Vec3 &u, int type, const Vec3 &v, int n = 0, double phi = 0);
 
@@ -63,7 +76,7 @@ namespace qnt {
 
         // Wave
         double amplitude() const override; // px, counts quanta: WAVE_PX * sqrt(n + 1/2)
-        double frequency() const override; // omega0 / gamma (time dilation)
+        double frequency() const override; // alpha * omega0 / gamma (load and speed slow the clock)
         double phase() const override { return phi; }
         Vec3 wavevector() const override { return momentum() / HBAR; }
 
@@ -90,6 +103,9 @@ namespace qnt {
     public:
         std::vector<Particle> particles;
 
+        bool gravity = true;
+        double kLoad = K_LOAD; // gravity B strength, adjustable at runtime
+        double checksLastTick = 0; // pair checks done in the last tick (for the HUD)
         long ticks = 0, creations = 0, bounces = 0, destructive = 0, emissions = 0, failed = 0;
         double initialEnergy = 0;
         Vec3 initialL; // total angular momentum about the sphere center
@@ -102,13 +118,36 @@ namespace qnt {
 
         void update();
 
-        double totalEnergy() const;
+        double totalEnergy() const; // sum gamma mu C^2 + sum mu * Phi, Phi = C^2 (alpha - 1); NOT conserved in B
+
+        void setGravity(bool on); // toggles and re-baselines energy
+
+        double loadAt(const Vec3 &pos, Vec3 *grad = nullptr) const; // smoothed load at a 3D point (px)
+
+        double meanLoad = 0; // mean load over particles
+
+        const std::unordered_map<long long, double> &loadCells() const { return load; }
+
+        static Vec3 cellCenter(long long key);
 
         Vec3 totalAngularMomentum() const;
 
         const Particle *find(long id) const;
 
     private:
+        std::unordered_map<long long, double> load; // cell -> smoothed work per tick
+        std::unordered_map<long long, double> work; // cell -> work this tick
+
+        static long long cellKey(const Vec3 &pos);
+
+        void addWork(const Vec3 &pos, double units);
+
+        void updateLoad();
+
+        void computeField(); // sets alpha and force of every particle from the load field
+
+        void kick(double dt);
+
         int initialCount;
         long nextId = 1;
         std::mt19937 rng{std::random_device{}()};

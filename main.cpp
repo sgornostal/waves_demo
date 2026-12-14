@@ -71,7 +71,7 @@ namespace {
         const int tx = x + 116;
         DrawText(TextFormat("#%ld  r=%d  level n=%d", p->id, qnt::PT[p->type], p->n), tx, y + 10, 12, RAYWHITE);
         DrawText(TextFormat("v/C %.3f  gamma %.3f", p->speed() / qnt::C, p->gamma()), tx, y + 28, 12, RAYWHITE);
-        DrawText(TextFormat("clock rate dtau/dt %.3f", 1.0 / p->gamma()), tx, y + 46, 12, RAYWHITE);
+        DrawText(TextFormat("clock: load %.3f x speed %.3f", p->alpha, 1.0 / p->gamma()), tx, y + 46, 12, RAYWHITE);
         DrawText(TextFormat("proper time tau %.0f", p->tau), tx, y + 64, 12, RAYWHITE);
         DrawText(TextFormat("omega0 %.3f  E %.3f", p->omega0(), p->energy()), tx, y + 82, 12, RAYWHITE);
         DrawText(TextFormat("mass m %.0f  mu %.3f", p->m, p->mu()), tx, y + 100, 12, RAYWHITE);
@@ -85,7 +85,7 @@ int main() {
     auto model = qnt::Model(200);
     model.init();
 
-    bool paused = false, trails = true;
+    bool paused = false, trails = true, clockColors = false, loadView = false;
     View view;
     long selected = 0, lastSelected = 0;
     Vector2 pressAt{};
@@ -100,6 +100,11 @@ int main() {
         if (IsKeyPressed(KEY_SPACE)) paused = !paused;
         if (IsKeyPressed(KEY_R)) { model.init(); selected = 0; }
         if (IsKeyPressed(KEY_T)) trails = !trails;
+        if (IsKeyPressed(KEY_G)) model.setGravity(!model.gravity);
+        if (IsKeyPressed(KEY_C)) clockColors = !clockColors;
+        if (IsKeyPressed(KEY_L)) loadView = !loadView;
+        if (IsKeyPressed(KEY_RIGHT_BRACKET)) model.kLoad *= 1.5;
+        if (IsKeyPressed(KEY_LEFT_BRACKET)) model.kLoad /= 1.5;
 
         // drag = rotate the globe, click = select a particle
         if (IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) { pressAt = GetMousePosition(); dragging = false; }
@@ -133,14 +138,34 @@ int main() {
         for (const auto &p: model.particles) {
             bool front;
             const Vector2 s = view.project(p.drawPos(), front);
-            const float glow = std::min(0.6f, 0.04f * static_cast<float>(p.n));
-            DrawCircleV(s, static_cast<float>(p.r), ColorBrightness(COLORS[p.type], glow));
+            Color col;
+            if (clockColors) {
+                // clock rate alpha/gamma: 1 = blue (normal), lower = red (slow)
+                const float t = std::clamp(static_cast<float>((1.0 - p.alpha / p.gamma()) / 0.5), 0.0f, 1.0f);
+                col = ColorLerp(SKYBLUE, RED, t);
+            } else {
+                col = ColorBrightness(COLORS[p.type], std::min(0.6f, 0.04f * static_cast<float>(p.n)));
+            }
+            DrawCircleV(s, static_cast<float>(p.r), col);
         }
         EndTextureMode();
 
         BeginDrawing();
         ClearBackground(BLACK);
         DrawTextureRec(canvas.texture, {0, 0, static_cast<float>(W), -static_cast<float>(H)}, {0, 0}, WHITE);
+        if (loadView) {
+            // computation load per cell: where the engine works hardest
+            double maxLoad = 1e-9;
+            for (const auto &[k, l]: model.loadCells()) maxLoad = std::max(maxLoad, l);
+            for (const auto &[k, l]: model.loadCells()) {
+                const qnt::Vec3 c = qnt::Model::cellCenter(k);
+                if (c.len() < 1) continue;
+                bool front;
+                const Vector2 s = view.project(c.normalized() * qnt::SPHERE_R, front);
+                const float t = static_cast<float>(l / maxLoad);
+                DrawCircleV(s, 4 + 14 * t, Fade(RED, 0.15f + 0.5f * t));
+            }
+        }
         DrawCircleLinesV({CX_FRONT, CY}, static_cast<float>(qnt::SPHERE_R), DARKGRAY);
         DrawCircleLinesV({CX_BACK, CY}, static_cast<float>(qnt::SPHERE_R), DARKGRAY);
         DrawText("front", static_cast<int>(CX_FRONT) - 18, static_cast<int>(CY + qnt::SPHERE_R) + 6, 14, GRAY);
@@ -154,26 +179,30 @@ int main() {
         }
 
         int byType[qnt::PT_COUNT] = {};
-        double dil = 0;
+        double dil = 0, minAlpha = 1e9;
         for (const auto &p: model.particles) {
             byType[p.type]++;
-            dil += 1.0 / p.gamma();
+            dil += p.alpha / p.gamma();
+            minAlpha = std::min(minAlpha, p.alpha);
         }
         const double N = std::max<double>(1, model.particles.size());
         const double e = model.totalEnergy();
         const double dE = (e - model.initialEnergy) / model.initialEnergy * 100.0;
         const double dL = (model.totalAngularMomentum() - model.initialL).len() / model.scaleL * 100.0;
-        DrawRectangle(0, 0, 380, 150, Fade(BLACK, 0.7f));
+        DrawRectangle(0, 0, 440, 168, Fade(BLACK, 0.7f));
         DrawText(TextFormat("tick %ld   particles %d   fps %d", model.ticks,
                             static_cast<int>(model.particles.size()), GetFPS()), 8, 8, 16, RAYWHITE);
         DrawText(TextFormat("r=%d: %d   r=%d: %d   r=%d: %d", qnt::PT[0], byType[0], qnt::PT[1], byType[1],
                             qnt::PT[2], byType[2]), 8, 28, 16, RAYWHITE);
         DrawText(TextFormat("energy drift %+.1e%%   ang.mom drift %.2f%%", dE, dL), 8, 48, 16, RAYWHITE);
-        DrawText(TextFormat("avg clock rate dtau/dt %.3f", dil / N), 8, 68, 16, RAYWHITE);
+        DrawText(TextFormat("load-gravity %s k=%.4f  avg clock %.3f  slowest %.3f", model.gravity ? "ON" : "off",
+                            model.kLoad, dil / N, minAlpha), 8, 68, 16, RAYWHITE);
         DrawText(TextFormat("create %ld emit %ld no-fit %ld bounce %ld", model.creations, model.emissions,
                             model.destructive, model.bounces), 8, 88, 16, RAYWHITE);
         DrawText(paused ? "PAUSED  [N] step" : "[SPACE] pause [R] reset [T] trails", 8, 112, 14, GRAY);
-        DrawText("drag: rotate   click: particle clock", 8, 130, 14, GRAY);
+        DrawText(TextFormat("checks/tick %.0f   [G] gravity [ ] strength [C] clocks [L] load", model.checksLastTick), 8,
+                 130, 14, GRAY);
+        DrawText("drag: rotate   click: particle clock", 8, 148, 14, GRAY);
         drawWavePanel(model.lastWave, 8, H - 128, 340, 120);
         if (selected && !sel && lastSelected == selected)
             DrawText("selected particle was absorbed", W - 300, H - 150, 12, GRAY);
