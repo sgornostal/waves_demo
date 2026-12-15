@@ -19,6 +19,12 @@ $CMAKE --build cmake-build-debug && ./cmake-build-debug/demo_engine
 ```
 Keys: SPACE pause, N step, R reset, T trails. Mouse: drag rotates the globe, click shows a particle's clock.
 
+## Branches and side projects
+- `main` — v3 engine (no gravity), notes, waves lab.
+- `gravity-clocks` — gravity A (mass slows clocks). Write-up: `notes_A.md`.
+- `gravity-compute` — gravity B (computation load slows clocks). Write-up: `notes_B.md` (incl. A vs B).
+- `waves/` — standalone waves lab (targets `waves`, `waves_check`); see `waves/README.md`.
+
 ## Physics rules (v3: sphere, four-momentum)
 
 Units: time = ticks; length unit L = `SPEED_PX` px; velocity in L/tick, `|v| < C`.
