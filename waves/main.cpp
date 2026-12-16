@@ -1,5 +1,7 @@
-// Waves lab: two standing waves on strings with fixed ends, combined with an operation.
-// Shows fixed points (nodes), the mode spectrum of the result, and its rebuild from K modes.
+// Waves lab. Two screens (tabs bottom right, or key Q):
+//  - string: two standing waves on strings with fixed ends, combined with an operation;
+//    fixed points (nodes), the mode spectrum of the result, and its rebuild from K modes.
+//  - quantum: particle in a box (complex wave function), measurements and statistics (QuantumView).
 
 #include <algorithm>
 #include <cmath>
@@ -7,12 +9,16 @@
 #include <vector>
 #include <raylib.h>
 
+#include "QuantumView.h"
+#include "Ui.h"
 #include "Waves.h"
 
 using namespace waves;
+using waves::ui::button;
+using waves::ui::stepper;
 
 namespace {
-    constexpr int W = 1200, H = 820, N = 401;
+    constexpr int W = 1200, H = 860, N = 401;
     constexpr int PX0 = 40, PX1 = 820; // string x range on screen
 
     enum class Op { Add, Sub, Mul, Intensity, Split, Pluck };
@@ -39,16 +45,6 @@ namespace {
         {Op::Pluck, "pluck", 1, "Click the result string to pluck it there. Any shape = sum of modes b_n sin(n pi x),",
          "each mode then rings at its own speed. Plucking on a node of mode n removes mode n."},
     };
-
-    bool button(const Rectangle r, const char *label, const bool active = false) {
-        const bool hover = CheckCollisionPointRec(GetMousePosition(), r);
-        DrawRectangleRec(r, active ? Color{60, 90, 140, 255} : hover ? Color{55, 55, 60, 255} : Color{38, 38, 42, 255});
-        DrawRectangleLinesEx(r, 1, active ? SKYBLUE : GRAY);
-        const int tw = MeasureText(label, 16);
-        DrawText(label, static_cast<int>(r.x + (r.width - tw) / 2), static_cast<int>(r.y + (r.height - 16) / 2), 16,
-                 RAYWHITE);
-        return hover && IsMouseButtonPressed(MOUSE_BUTTON_LEFT);
-    }
 
     float sx(const int i) { return PX0 + (PX1 - PX0) * static_cast<float>(i) / (N - 1); }
 
@@ -77,16 +73,6 @@ namespace {
         DrawText(txt.c_str(), PX0, static_cast<int>(cy - half - 22), 18, RAYWHITE);
     }
 
-    // +/- control row: "label  [-] value [+]"; returns -1, 0 or +1
-    int stepper(const float x, const float y, const char *label, const char *value) {
-        DrawText(label, static_cast<int>(x), static_cast<int>(y + 6), 16, GRAY);
-        int r = 0;
-        if (button({x + 80, y, 30, 28}, "-")) r = -1;
-        DrawText(value, static_cast<int>(x + 120), static_cast<int>(y + 6), 16, RAYWHITE);
-        if (button({x + 200, y, 30, 28}, "+")) r = +1;
-        return r;
-    }
-
     bool editMode(Mode &m, const float x, const float y, const char *name, const Color col) {
         DrawText(name, static_cast<int>(x), static_cast<int>(y), 20, col);
         bool changed = false;
@@ -104,9 +90,16 @@ namespace {
         }
         return changed;
     }
+
+    // screen tabs; returns true when the quantum screen should show
+    bool tabs(bool quantum) {
+        if (button({870, H - 38, 150, 28}, "string (classical)", !quantum)) quantum = false;
+        if (button({1030, H - 38, 150, 28}, "quantum box", quantum)) quantum = true;
+        return quantum;
+    }
 }
 
-int main() {
+int main(const int argc, char **argv) {
     SetConfigFlags(FLAG_MSAA_4X_HINT);
     InitWindow(W, H, "waves lab");
     SetTargetFPS(60);
@@ -128,7 +121,18 @@ int main() {
 
     constexpr float yA = 110, yB = 270, yR = 520, half = 55, halfR = 110;
 
+    QuantumView quantumView;
+    bool quantum = argc > 1 && std::string(argv[1]) == "--quantum";
+
     while (!WindowShouldClose()) {
+        if (IsKeyPressed(KEY_Q)) quantum = !quantum;
+        if (quantum) {
+            BeginDrawing();
+            quantumView.frame();
+            quantum = tabs(quantum);
+            EndDrawing();
+            continue;
+        }
         const OpInfo &op = OPS[opIdx];
         if (IsKeyPressed(KEY_SPACE)) paused = !paused;
 
@@ -184,8 +188,8 @@ int main() {
                 resetTrackers();
             }
         }
-        DrawText(op.line1, PX0, H - 70, 16, LIGHTGRAY);
-        DrawText(op.line2, PX0, H - 46, 16, LIGHTGRAY);
+        DrawText(op.line1, PX0, H - 110, 16, LIGHTGRAY);
+        DrawText(op.line2, PX0, H - 86, 16, LIGHTGRAY);
 
         // ---- controls ----
         constexpr float cx = 870;
@@ -227,6 +231,7 @@ int main() {
         DrawText("yellow = modes used by the rebuild line", static_cast<int>(cx), static_cast<int>(base + 140), 14,
                  GRAY);
 
+        quantum = tabs(quantum);
         EndDrawing();
         if (!paused) t += 1;
     }

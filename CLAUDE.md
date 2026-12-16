@@ -23,7 +23,8 @@ Keys: SPACE pause, N step, R reset, T trails. Mouse: drag rotates the globe, cli
 - `main` — v3 engine (no gravity), notes, waves lab.
 - `gravity-clocks` — gravity A (mass slows clocks). Write-up: `notes_A.md`.
 - `gravity-compute` — gravity B (computation load slows clocks). Write-up: `notes_B.md` (incl. A vs B).
-- `waves/` — standalone waves lab (targets `waves`, `waves_check`); see `waves/README.md`.
+- `waves/` — standalone waves lab (targets `waves`, `waves_check`): classical string screen + quantum box screen
+  (complex ψ, Born rule, measurement); see `waves/README.md`.
 
 ## Physics rules (v3: sphere, four-momentum)
 

@@ -11,8 +11,8 @@ target_link_directories(demo_engine PRIVATE ${CMAKE_SOURCE_DIR}/libs/raylib-6.0_
 target_link_libraries(demo_engine PRIVATE raylib)
 
 # Waves lab: standalone sub-project for experimenting with wave operations
-add_executable(waves waves/main.cpp waves/Waves.h waves/Waves.cpp)
+add_executable(waves waves/main.cpp waves/Waves.h waves/Waves.cpp waves/Quantum.h waves/Quantum.cpp waves/Ui.h waves/QuantumView.h waves/QuantumView.cpp)
 target_include_directories(waves PRIVATE ${CMAKE_SOURCE_DIR}/libs/raylib-6.0_macos/include)
 target_link_directories(waves PRIVATE ${CMAKE_SOURCE_DIR}/libs/raylib-6.0_macos/lib)
 target_link_libraries(waves PRIVATE raylib)
-add_executable(waves_check waves/check.cpp waves/Waves.h waves/Waves.cpp)
+add_executable(waves_check waves/check.cpp waves/Waves.h waves/Waves.cpp waves/Quantum.h waves/Quantum.cpp)
